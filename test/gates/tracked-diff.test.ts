@@ -72,28 +72,79 @@ describe("batchPathspecs", () => {
 		}
 	});
 
-	it("excludes dropped paths that a kept path would otherwise pull in", () => {
+	it("runs a kept path that other changes sit under on its own, excluding that directory", () => {
 		expect(
 			batchPathspecs(
 				[{ destination: "foo" }, { destination: "src/a.ts" }],
-				["foo/results/big.json", "other/results/x.json", "foobar/y"],
+				["foo", "foo/results/big.json", "src/a.ts", "foobar/y"],
+			),
+		).toEqual([
+			[":(top,literal)foo", ":(top,exclude,glob)foo/**"],
+			[":(top,literal)src/a.ts"],
+		]);
+	});
+
+	it("keeps the directory exclude to one pathspec however many files it holds", () => {
+		const dropped = Array.from(
+			{ length: 20_000 },
+			(_, n) => `results-dir/${"x".repeat(100)}-${n}.json`,
+		);
+
+		const batches = batchPathspecs(
+			[{ destination: "results-dir" }],
+			["results-dir", ...dropped],
+		);
+
+		expect(batches).toEqual([
+			[":(top,literal)results-dir", ":(top,exclude,glob)results-dir/**"],
+		]);
+	});
+
+	it("still includes kept files that sit under a path that was replaced", () => {
+		expect(
+			batchPathspecs(
+				[{ destination: "a/results/keep.ts" }, { destination: "a" }],
+				["a/results/keep.ts", "a", "a/results/x.json"],
+			),
+		).toEqual([
+			[":(top,literal)a", ":(top,exclude,glob)a/**"],
+			[":(top,literal)a/results/keep.ts"],
+		]);
+	});
+
+	it("isolates a rename when either side has other changes under it", () => {
+		expect(
+			batchPathspecs(
+				[{ destination: "new", renamedFrom: "old" }],
+				["old", "new", "old/results/x.json"],
 			),
 		).toEqual([
 			[
-				":(top,literal)foo",
-				":(top,literal)src/a.ts",
-				":(top,exclude,literal)foo/results/big.json",
+				":(top,literal)old",
+				":(top,literal)new",
+				":(top,exclude,glob)old/**",
 			],
 		]);
 	});
 
-	it("does not exclude a dropped path that would also hide a kept path", () => {
+	it("splits a rename whose sides are nested so neither exclude hides the other", () => {
 		expect(
 			batchPathspecs(
-				[{ destination: "a/results/keep.ts" }, { destination: "a" }],
-				["a/results"],
+				[{ destination: "foo/bar", renamedFrom: "foo" }],
+				["foo", "foo/bar", "foo/results/x.json"],
 			),
-		).toEqual([[":(top,literal)a/results/keep.ts", ":(top,literal)a"]]);
+		).toEqual([
+			[":(top,literal)foo", ":(top,exclude,glob)foo/**"],
+			[":(top,literal)foo/bar"],
+		]);
+	});
+
+	it("escapes glob characters in the excluded directory", () => {
+		expect(
+			batchPathspecs([{ destination: "fo[o]*?\\" }], ["fo[o]*?\\", "fo[o]*?\\/x"]),
+		).toEqual([
+			[":(top,literal)fo[o]*?\\", ":(top,exclude,glob)fo\\[o\\]\\*\\?\\\\/**"],
+		]);
 	});
 
 	it("returns no batches when nothing is kept", () => {

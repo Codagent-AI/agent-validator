@@ -260,6 +260,7 @@ describe.serial("getDiff entry point exclude patterns", () => {
 		await git("commit", "-m", "data file");
 		await git("rm", "-q", data);
 		await write(`${data}/results/big.json`, '{"excluded": true}\n');
+		await write(`${data}/src/kept.ts`, "export const kept = 1;\n");
 		await git("add", "-A");
 
 		const diff = await getDiff(
@@ -269,8 +270,57 @@ describe.serial("getDiff entry point exclude patterns", () => {
 			EXCLUDE,
 		);
 
-		expect(diffedFiles(diff)).toEqual([data]);
+		expect(diffedFiles(diff)).toEqual([data, `${data}/src/kept.ts`]);
+		expect(diff.match(/^diff --git /gm)).toHaveLength(2);
 		expect(diff).not.toContain("excluded");
+	});
+
+	for (const [label, from, to] of [
+		["a file moved under a directory of the same name", "data", "data/run.ts"],
+		["a file moved up to its directory's name", "data/run.ts", "data"],
+	]) {
+		it(`keeps both sides of ${label} while excluded files change`, async () => {
+			const content = Array.from({ length: 40 }, (_, n) => `line ${n}\n`).join("");
+			await write(`${ENTRY_POINT}/${from}`, content);
+			await git("add", "-A");
+			await git("commit", "-m", "before move");
+			await git("rm", "-q", `${ENTRY_POINT}/${from}`);
+			await write(`${ENTRY_POINT}/${to}`, `${content}edited while moving\n`);
+			await write(RESULT, '{"score": 2}\n');
+			await git("add", "-A");
+
+			const diff = await getDiff(
+				ENTRY_POINT,
+				"main",
+				{ uncommitted: true },
+				EXCLUDE,
+			);
+
+			expect(diff).toContain(`--- a/${ENTRY_POINT}/${from}`);
+			expect(diff).toContain(`+++ b/${ENTRY_POINT}/${to}`);
+			expect(diff).toContain("+edited while moving");
+			expect(diff).not.toContain("results/");
+		});
+	}
+
+	it("keeps a submodule that replaces a directory of excluded files", async () => {
+		const sub = `${ENTRY_POINT}/vendor`;
+		await write(`${sub}/results/x.json`, "{}\n");
+		await git("add", "-A");
+		await git("commit", "-m", "vendor dir");
+		const head = await git("rev-parse", "HEAD");
+		await git("rm", "-rq", sub);
+		await git("update-index", "--add", "--cacheinfo", `160000,${head},${sub}`);
+
+		const diff = await getDiff(
+			ENTRY_POINT,
+			"main",
+			{ uncommitted: true },
+			EXCLUDE,
+		);
+
+		expect(diff).toContain(`+Subproject commit ${head}`);
+		expect(diff).not.toContain("results/");
 	});
 
 	it("keeps a fix-base deletion that git pairs with an unchanged file committed from the snapshot", async () => {

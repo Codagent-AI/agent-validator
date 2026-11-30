@@ -46,11 +46,8 @@ export async function trackedDiff(
   const kept = changed.filter((file) => !shouldDrop(file));
   if (kept.length === changed.length) return runGitDiff(scopedArgs);
 
-  const dropped = changed
-    .filter((file) => shouldDrop(file))
-    .flatMap(changePaths);
   const outputs: string[] = [];
-  for (const pathspecs of batchPathspecs(kept, dropped)) {
+  for (const pathspecs of batchPathspecs(kept, changed.flatMap(changePaths))) {
     outputs.push(
       await runGitDiff(['diff', ...revisionArgs, '--', ...pathspecs]),
     );
@@ -98,48 +95,87 @@ function changePaths(file: ChangedFile): string[] {
  * Pathspecs for the kept changes, split so no command gets too long. Both
  * sides of a rename stay in one batch.
  *
- * A path pathspec also matches everything under it, so a kept `foo` would
- * pull in a dropped `foo/bar` (a file replaced by a directory, or the
- * reverse). Such dropped paths are excluded explicitly, unless that would
- * also remove a kept path.
+ * A path pathspec also matches everything under it, and git has no exact-path
+ * form. When other changed paths lie under a kept path (a file replaced by a
+ * directory, or the reverse), that change gets commands of its own; see
+ * `isolatedPathspecs`.
  */
 export function batchPathspecs(
   kept: ChangedFile[],
-  droppedPaths: string[] = [],
+  changedPaths: string[] = [],
 ): string[][] {
+  const directories = parentDirectories(changedPaths);
   const batches: string[][] = [];
   let batch: string[] = [];
   let size = 0;
 
   for (const file of kept) {
     const paths = changePaths(file);
-    const fileSize = paths.reduce((sum, p) => sum + p.length + 16, 0);
+    const isolated = isolatedPathspecs(paths, directories);
+    if (isolated) {
+      batches.push(...isolated);
+      continue;
+    }
+
+    const includes = paths.map(includePath);
+    const fileSize = includes.reduce((sum, p) => sum + p.length + 1, 0);
     if (batch.length > 0 && size + fileSize > MAX_PATHSPEC_CHARS) {
       batches.push(batch);
       batch = [];
       size = 0;
     }
-    batch.push(...paths);
+    batch.push(...includes);
     size += fileSize;
   }
-  if (batch.length > 0) batches.push(batch);
 
-  return batches.map((paths) => [
-    ...paths.map((p) => `:(top,literal)${p}`),
-    ...collidingDropped(paths, droppedPaths).map(
-      (p) => `:(top,exclude,literal)${p}`,
-    ),
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
+
+/**
+ * Commands for a change that has other changed paths under one of its own
+ * paths, or undefined when it has none. Each such path gets one exclude for
+ * everything under it, however many files that is; the exclude never matches
+ * the path itself, even when it is a submodule.
+ *
+ * When one side of a rename lies under the other (`foo` renamed to
+ * `foo/bar`), that exclude would hide it, so each side gets a command of its
+ * own and git shows a deletion and an addition instead of a rename.
+ */
+function isolatedPathspecs(
+  paths: string[],
+  directories: Set<string>,
+): string[][] | undefined {
+  const collisions = paths.filter((p) => directories.has(p));
+  if (collisions.length === 0) return undefined;
+
+  const nested = paths.some((p) =>
+    collisions.some((dir) => p.startsWith(`${dir}/`)),
+  );
+  const groups = nested ? paths.map((p) => [p]) : [paths];
+  return groups.map((group) => [
+    ...group.map(includePath),
+    ...group.filter((p) => directories.has(p)).map(excludeDescendants),
   ]);
 }
 
-/** Dropped paths under one of `paths` that can be excluded without hiding a kept path. */
-function collidingDropped(paths: string[], droppedPaths: string[]): string[] {
-  const isUnder = (path: string, dir: string) => path.startsWith(`${dir}/`);
-  return droppedPaths.filter(
-    (dropped) =>
-      paths.some((p) => isUnder(dropped, p)) &&
-      !paths.some((p) => p === dropped || isUnder(p, dropped)),
-  );
+function includePath(path: string): string {
+  return `:(top,literal)${path}`;
+}
+
+function excludeDescendants(path: string): string {
+  return `:(top,exclude,glob)${path.replace(/[*?[\]\\]/g, '\\$&')}/**`;
+}
+
+/** Every directory that contains one of `paths`, at any depth. */
+function parentDirectories(paths: string[]): Set<string> {
+  const directories = new Set<string>();
+  for (const path of paths) {
+    for (let i = path.indexOf('/'); i !== -1; i = path.indexOf('/', i + 1)) {
+      directories.add(path.slice(0, i));
+    }
+  }
+  return directories;
 }
 
 async function runGitDiff(args: string[]): Promise<string> {
