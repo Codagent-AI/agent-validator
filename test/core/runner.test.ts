@@ -220,6 +220,30 @@ describe("Runner", () => {
 		expect(callArgs?.[9]).toBe("/tmp/logs");
 	});
 
+	it("passes the entry point's exclude patterns to the review executor", async () => {
+		const runner = createRunner();
+
+		const job: Job = {
+			id: "review-job",
+			type: "review",
+			entryPoint: "evals/agent-runner",
+			exclude: ["**/results/**"],
+			gateConfig: {
+				name: "review",
+				cli_preference: ["mock"],
+				// biome-ignore lint/suspicious/noExplicitAny: Partial mock config for testing
+			} as any,
+			workingDirectory: "evals/agent-runner",
+			name: "review",
+		};
+
+		await runner.run([job]);
+
+		// biome-ignore lint/suspicious/noExplicitAny: Testing mock call arguments
+		const callArgs = (mockExecuteReview as any).mock.calls[0] as unknown[];
+		expect(callArgs?.[13]).toEqual(["**/results/**"]);
+	});
+
 	it("passes attached reviewer override identity into the summary", async () => {
 		const identity = {
 			source: "runner-reviewer-role" as const,

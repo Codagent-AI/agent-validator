@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import picomatch from 'picomatch';
 import type { NormalizedEntryPoint } from '../config/types.js';
+import { createExcludeMatcher } from './exclude-matcher.js';
 
 export interface ExpandedEntryPoint {
   path: string; // The specific directory (e.g., "engines/billing")
@@ -102,30 +103,8 @@ export class EntryPointExpander {
   }
 
   private filterExcludedFiles(files: string[], patterns?: string[]): string[] {
-    if (!patterns || patterns.length === 0) {
-      return files;
-    }
-
-    // Pre-compile matchers
-    const matchers: picomatch.Matcher[] = [];
-    const prefixes: string[] = [];
-
-    for (const pattern of patterns) {
-      if (pattern.match(/[*?[{]/)) {
-        matchers.push(picomatch(pattern));
-      } else {
-        prefixes.push(pattern);
-      }
-    }
-
-    return files.filter((file) => {
-      // If matches ANY pattern, exclude it
-      const isExcluded =
-        prefixes.some((p) => file === p || file.startsWith(`${p}/`)) ||
-        matchers.some((m) => m(file));
-
-      return !isExcluded;
-    });
+    const isExcluded = createExcludeMatcher(patterns);
+    return files.filter((file) => !isExcluded(file));
   }
 
   private async expandWildcard(

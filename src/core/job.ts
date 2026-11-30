@@ -16,6 +16,8 @@ export interface Job {
   gateConfig: CheckGateConfig | LoadedReviewGateConfig;
   workingDirectory: string;
   reviewChangeOptions?: ReviewChangeOptions | null;
+  /** The entry point's exclude patterns; review jobs leave matching files out of their diff. */
+  exclude?: string[];
 }
 
 /** Check if a gate should run in the current environment. */
@@ -114,6 +116,7 @@ export class JobGenerator {
         type: 'review',
         name: reviewName,
         entryPoint: ep.path,
+        exclude: ep.config.exclude,
         gateConfig: reviewConfig,
         workingDirectory: ep.path,
       });

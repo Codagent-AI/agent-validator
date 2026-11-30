@@ -240,6 +240,7 @@ export class Runner {
           this.config.project.cli?.adapters,
           this.contextContent,
           this.metricsLifecycle,
+          job.exclude,
         );
       }
     } catch (err) {

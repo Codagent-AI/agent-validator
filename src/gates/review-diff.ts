@@ -11,6 +11,8 @@ const execAsync = promisify(exec);
 
 import { MAX_BUFFER_BYTES } from '../constants.js';
 import { getStashUntrackedFiles } from '../core/diff-stats.js';
+import { createExcludeMatcher } from '../core/exclude-matcher.js';
+import { trackedDiff } from './tracked-diff.js';
 
 // ── Diff Utilities ──────────────────────────────────────────────────
 
@@ -44,67 +46,84 @@ export async function execDiff(command: string): Promise<string> {
   }
 }
 
-export async function untrackedDiff(entryPointPath: string): Promise<string> {
-  const pArg = pathArg(entryPointPath);
+/**
+ * What a review diff covers: the files under the entry point path, minus the
+ * ones its exclude patterns match.
+ */
+interface DiffScope {
+  path: string;
+  /** Undefined when the entry point has no exclude patterns. */
+  isExcluded?: (file: string) => boolean;
+}
+
+/** Untracked files under the scope's path that are not excluded. */
+async function listUntracked(scope: DiffScope): Promise<string[]> {
   const { stdout } = await execAsync(
-    `git ls-files --others --exclude-standard${pArg}`,
+    `git ls-files --others --exclude-standard${pathArg(scope.path)}`,
     { maxBuffer: MAX_BUFFER_BYTES },
   );
   const files = parseLines(stdout);
-  const diffs: string[] = [];
+  const { isExcluded } = scope;
+  return isExcluded ? files.filter((file) => !isExcluded(file)) : files;
+}
 
-  for (const file of files) {
-    try {
-      const diff = await execDiff(
-        `git diff --no-index -- /dev/null ${quoteArg(file)}`,
-      );
-      if (diff.trim()) diffs.push(diff);
-    } catch (error: unknown) {
-      const err = error as { message?: string; stderr?: string };
-      const msg = [err.message, err.stderr].filter(Boolean).join('\n');
-      if (
-        msg.includes('Could not access') ||
-        msg.includes('ENOENT') ||
-        msg.includes('No such file')
-      ) {
-        continue;
-      }
-      throw error;
-    }
-  }
+/**
+ * Tracked `git diff <args>` limited to the scope's path, without excluded
+ * files. A renamed file is judged by its new path, the path change detection
+ * sees.
+ */
+function scopedDiff(scope: DiffScope, args: string[]): Promise<string> {
+  const { isExcluded } = scope;
+  return trackedDiff(
+    args,
+    scope.path,
+    isExcluded && ((file) => isExcluded(file.destination)),
+  );
+}
 
+async function untrackedDiff(scope: DiffScope): Promise<string> {
+  const diffs = await collectUntrackedDiffs(await listUntracked(scope));
   return diffs.join('\n');
 }
 
 // ── Top-level getDiff ───────────────────────────────────────────────
 
+/**
+ * The diff a review of one entry point sees. Files matching the entry point's
+ * `exclude` patterns are left out, tracked and untracked alike, by the same
+ * rule that decides whether the entry point runs.
+ */
 export async function getDiff(
   entryPointPath: string,
   baseBranch: string,
   options?: { commit?: string; uncommitted?: boolean; fixBase?: string },
+  exclude?: readonly string[],
 ): Promise<string> {
   log.debug(
-    `getDiff: entryPoint=${entryPointPath}, fixBase=${options?.fixBase ?? 'none'}, uncommitted=${options?.uncommitted ?? false}, commit=${options?.commit ?? 'none'}`,
+    `getDiff: entryPoint=${entryPointPath}, fixBase=${options?.fixBase ?? 'none'}, uncommitted=${options?.uncommitted ?? false}, commit=${options?.commit ?? 'none'}, exclude=${exclude?.join(',') || 'none'}`,
   );
+  const scope: DiffScope = {
+    path: entryPointPath,
+    isExcluded:
+      exclude && exclude.length > 0 ? createExcludeMatcher(exclude) : undefined,
+  };
 
   if (options?.fixBase) {
-    const result = await getFixBaseDiff(entryPointPath, options.fixBase);
+    const result = await getFixBaseDiff(scope, options.fixBase);
     if (result !== null) return result;
   }
 
   if (options?.uncommitted) {
-    return getUncommittedDiff(entryPointPath);
+    return getUncommittedDiff(scope);
   }
 
   if (options?.commit) {
-    return getCommitDiff(entryPointPath, options.commit);
+    return getCommitDiff(scope, options.commit);
   }
 
   const isCI =
     process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true';
-  return isCI
-    ? getCIDiff(entryPointPath, baseBranch)
-    : getLocalDiff(entryPointPath, baseBranch);
+  return isCI ? getCIDiff(scope, baseBranch) : getLocalDiff(scope, baseBranch);
 }
 
 // ── Fix-base diff ───────────────────────────────────────────────────
@@ -214,42 +233,6 @@ async function diffFallbackToDevNull(file: string): Promise<string | null> {
 }
 
 /**
- * Filter a unified diff string to exclude patches for specific file paths.
- * Parses `diff --git a/<file> b/<file>` headers and drops entire patch hunks
- * for files in the exclude set.
- */
-function filterDiffByExcludeSet(
-  diff: string,
-  excludeFiles: Set<string>,
-): string {
-  if (excludeFiles.size === 0) return diff;
-
-  const lines = diff.split('\n');
-  const kept: string[] = [];
-  let skip = false;
-
-  for (const line of lines) {
-    if (line.startsWith('diff --git ')) {
-      // Extract filename — handles both plain and quoted paths
-      const match =
-        /^diff --git (?:"a\/(.+?)"|a\/(\S+)) (?:"b\/.*?"|b\/\S+)$/.exec(line);
-      const file = match?.[1] ?? match?.[2];
-      skip = file !== undefined && excludeFiles.has(file);
-    }
-    if (!skip) {
-      kept.push(line);
-    }
-  }
-
-  // Remove trailing empty lines introduced by exclusion
-  while (kept.length > 0 && kept[kept.length - 1] === '') {
-    kept.pop();
-  }
-
-  return kept.join('\n');
-}
-
-/**
  * Identify files that were in a stash's ^3 parent and have since been committed
  * without content changes. These appear spuriously in `git diff <fixBase>` as added files.
  */
@@ -281,19 +264,50 @@ async function getUnchangedCommittedFromStashForDiff(
   return unchanged;
 }
 
+/**
+ * Diffs for the untracked files a fix-base review covers: new files in full,
+ * and files that were already untracked at the snapshot only for what changed
+ * since. Excluded files are left out.
+ */
+async function diffUntrackedSinceSnapshot(
+  scope: DiffScope,
+  fixBase: string,
+  currentUntracked: Set<string>,
+  snapshot: { tracked: Set<string>; untracked: Set<string> },
+): Promise<{ diffs: string[]; newCount: number; knownCount: number }> {
+  const reviewable = [...currentUntracked].filter(
+    (f) => !scope.isExcluded?.(f),
+  );
+
+  // Truly new files: not in any snapshot tree
+  const newUntracked = reviewable.filter(
+    (f) => !(snapshot.tracked.has(f) || snapshot.untracked.has(f)),
+  );
+
+  // Known untracked: existed in stash's untracked tree and still untracked
+  const knownUntracked = reviewable.filter((f) => snapshot.untracked.has(f));
+
+  const diffs = [
+    ...(await collectUntrackedDiffs(newUntracked)),
+    ...(await collectStashUntrackedDiffs(knownUntracked, fixBase)),
+  ];
+  return {
+    diffs,
+    newCount: newUntracked.length,
+    knownCount: knownUntracked.length,
+  };
+}
+
 async function getFixBaseDiff(
-  entryPointPath: string,
+  scope: DiffScope,
   fixBase: string,
 ): Promise<string | null> {
   if (!/^[a-f0-9]+$/.test(fixBase)) {
     throw new Error(`Invalid session ref: ${fixBase}`);
   }
 
-  const pArg = pathArg(entryPointPath);
+  const pArg = pathArg(scope.path);
   try {
-    // Tracked file changes since fixBase
-    const rawDiff = await execDiff(`git diff ${fixBase}${pArg}`);
-
     // Current untracked files
     const { stdout: untrackedStdout } = await execAsync(
       `git ls-files --others --exclude-standard${pArg}`,
@@ -311,7 +325,7 @@ async function getFixBaseDiff(
     // Files in fixBase's untracked tree (stash ^3 parent)
     const snapshotUntrackedFiles = await getStashUntrackedFiles(
       fixBase,
-      entryPointPath,
+      scope.path,
     );
 
     // Identify files committed from stash without content changes — exclude from tracked diff
@@ -322,41 +336,33 @@ async function getFixBaseDiff(
         fixBase,
       );
 
-    // Filter the tracked diff to remove spurious entries for unchanged committed-from-stash files
-    const diff = filterDiffByExcludeSet(rawDiff, unchangedCommittedFromStash);
-
-    // Combine all snapshot files
-    const allSnapshotFiles = new Set([
-      ...snapshotTrackedFiles,
-      ...snapshotUntrackedFiles,
-    ]);
-
-    // Truly new files: not in any snapshot tree
-    const newUntracked = [...currentUntracked].filter(
-      (f) => !allSnapshotFiles.has(f),
+    // Tracked changes since fixBase, without excluded files and without the
+    // spurious "added" entries for unchanged committed-from-stash files. A
+    // rename onto such a file is kept: its old path's deletion is a real change.
+    const { isExcluded } = scope;
+    const diff = await trackedDiff(
+      [fixBase],
+      scope.path,
+      isExcluded || unchangedCommittedFromStash.size > 0
+        ? (file) =>
+            !!isExcluded?.(file.destination) ||
+            (!file.renamedFrom &&
+              unchangedCommittedFromStash.has(file.destination))
+        : undefined,
     );
 
-    // Known untracked: existed in stash's untracked tree and still untracked
-    const knownUntracked = [...currentUntracked].filter((f) =>
-      snapshotUntrackedFiles.has(f),
-    );
-
-    // Diffs for truly new files (full content against /dev/null)
-    const newUntrackedDiffs = await collectUntrackedDiffs(newUntracked);
-
-    // Diffs for known untracked files (only changes since stash)
-    const knownUntrackedDiffs = await collectStashUntrackedDiffs(
-      knownUntracked,
+    const untracked = await diffUntrackedSinceSnapshot(
+      scope,
       fixBase,
+      currentUntracked,
+      { tracked: snapshotTrackedFiles, untracked: snapshotUntrackedFiles },
     );
 
-    const scopedDiff = [diff, ...newUntrackedDiffs, ...knownUntrackedDiffs]
-      .filter(Boolean)
-      .join('\n');
+    const combined = [diff, ...untracked.diffs].filter(Boolean).join('\n');
     log.debug(
-      `Scoped diff via fixBase: ${scopedDiff.split('\n').length} lines (${newUntracked.length} new, ${knownUntracked.length} known untracked, ${unchangedCommittedFromStash.size} committed-from-stash excluded)`,
+      `Scoped diff via fixBase: ${combined.split('\n').length} lines (${untracked.newCount} new, ${untracked.knownCount} known untracked, ${unchangedCommittedFromStash.size} committed-from-stash excluded)`,
     );
-    return scopedDiff;
+    return combined;
   } catch (error) {
     log.warn(
       `Failed to compute diff against fixBase ${fixBase}, falling back to full uncommitted diff. ${error instanceof Error ? error.message : error}`,
@@ -392,62 +398,55 @@ async function collectUntrackedDiffs(files: string[]): Promise<string[]> {
 
 // ── Uncommitted / commit / CI / local diff modes ────────────────────
 
-async function getUncommittedDiff(entryPointPath: string): Promise<string> {
+async function getUncommittedDiff(scope: DiffScope): Promise<string> {
   log.debug(`Using full uncommitted diff (no fixBase)`);
-  const pArg = pathArg(entryPointPath);
-  const staged = await execDiff(`git diff --cached${pArg}`);
-  const unstaged = await execDiff(`git diff${pArg}`);
-  const untracked = await untrackedDiff(entryPointPath);
+  const staged = await scopedDiff(scope, ['--cached']);
+  const unstaged = await scopedDiff(scope, []);
+  const untracked = await untrackedDiff(scope);
   return [staged, unstaged, untracked].filter(Boolean).join('\n');
 }
 
 async function getCommitDiff(
-  entryPointPath: string,
+  scope: DiffScope,
   commit: string,
 ): Promise<string> {
   if (!/^[a-f0-9]+$/i.test(commit)) {
     throw new Error(`Invalid commit ref: ${commit}`);
   }
-  const pArg = pathArg(entryPointPath);
   try {
-    return await execDiff(`git diff ${commit}^..${commit}${pArg}`);
+    return await scopedDiff(scope, [`${commit}^..${commit}`]);
   } catch (error: unknown) {
     const err = error as { message?: string; stderr?: string };
     if (
       err.message?.includes('unknown revision') ||
       err.stderr?.includes('unknown revision')
     ) {
-      return await execDiff(`git diff --root ${commit}${pArg}`);
+      return await scopedDiff(scope, ['--root', commit]);
     }
     throw error;
   }
 }
 
-export async function getCIDiff(
-  entryPointPath: string,
+async function getCIDiff(
+  scope: DiffScope,
   baseBranch: string,
 ): Promise<string> {
-  const baseRef = quoteArg(baseBranch);
   const headRef = process.env.GITHUB_SHA || 'HEAD';
-  const pArg = pathArg(entryPointPath);
 
   try {
-    return await execDiff(`git diff ${baseRef}...${quoteArg(headRef)}${pArg}`);
+    return await scopedDiff(scope, [`${baseBranch}...${headRef}`]);
   } catch (_error) {
-    return await execDiff(`git diff HEAD^...HEAD${pArg}`);
+    return await scopedDiff(scope, ['HEAD^...HEAD']);
   }
 }
 
-export async function getLocalDiff(
-  entryPointPath: string,
+async function getLocalDiff(
+  scope: DiffScope,
   baseBranch: string,
 ): Promise<string> {
-  const pArg = pathArg(entryPointPath);
-  const committed = await execDiff(
-    `git diff ${quoteArg(baseBranch)}...HEAD${pArg}`,
-  );
-  const uncommitted = await execDiff(`git diff HEAD${pArg}`);
-  const untracked = await untrackedDiff(entryPointPath);
+  const committed = await scopedDiff(scope, [`${baseBranch}...HEAD`]);
+  const uncommitted = await scopedDiff(scope, ['HEAD']);
+  const untracked = await untrackedDiff(scope);
 
   return [committed, uncommitted, untracked].filter(Boolean).join('\n');
 }
