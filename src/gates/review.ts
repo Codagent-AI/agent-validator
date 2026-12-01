@@ -75,6 +75,7 @@ export class ReviewGateExecutor {
     adapterConfigs?: Record<string, AdapterConfig>,
     contextContent?: string,
     metrics?: CommandMetricsLifecycle,
+    exclude?: readonly string[],
   ): Promise<GateResult> {
     const startTime = Date.now();
     const { mainLogger, getAdapterLogger, logPaths, logPathsSet } =
@@ -99,6 +100,7 @@ export class ReviewGateExecutor {
         adapterConfigs,
         contextContent,
         metrics,
+        exclude,
       );
     } catch (error: unknown) {
       return handleCriticalError(error, jobId, startTime, logPaths, mainLogger);
@@ -124,6 +126,7 @@ export class ReviewGateExecutor {
     adapterConfigs?: Record<string, AdapterConfig>,
     contextContent?: string,
     metrics?: CommandMetricsLifecycle,
+    exclude?: readonly string[],
   ): Promise<GateResult> {
     log.debug(`Starting review: ${config.name} | entry=${entryPointPath}`);
     await mainLogger(`Starting review: ${config.name}\n`);
@@ -163,6 +166,7 @@ export class ReviewGateExecutor {
       entryPointPath,
       baseBranch,
       effectiveChangeOptions,
+      exclude,
     );
     logDiffStats(diff, mainLogger);
     if (!diff.trim()) {

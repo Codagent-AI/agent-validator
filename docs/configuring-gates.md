@@ -46,7 +46,7 @@ entry_points:
 | `apps/api` | Runs when that path or a child path changes |
 | `packages/*` | Expands one level based on changed paths, such as `packages/ui` |
 
-`exclude` patterns remove files from an entry point match. Use them for generated output, logs, or docs that should not trigger a gate.
+`exclude` patterns remove files from an entry point match. Use them for generated output, logs, or docs that should not trigger a gate. Excluded files are also left out of the diff the entry point's reviews receive, so large generated files do not reach the reviewers. Patterns match repository-relative paths, such as `apps/api/dist` or `**/results/**`, not paths relative to the entry point.
 
 ## Check Gates
 

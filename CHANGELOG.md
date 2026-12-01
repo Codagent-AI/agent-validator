@@ -1,5 +1,13 @@
 # agent-validator
 
+## 1.16.1
+
+### Patch Changes
+
+- [#193](https://github.com/Codagent-AI/agent-validator/pull/193) Exclude `.worktrees/` and `.claude/worktrees/` from Biome's project scan, so `bun run lint` no longer fails with a nested root configuration error when a git worktree lives inside the repo.
+- [#195](https://github.com/Codagent-AI/agent-validator/pull/195) Remove the Agent Factory routing workflow now that the factory is retired, and stop a review test's module mock from replacing the CLI stream helpers in every later test file.
+- [#200](https://github.com/Codagent-AI/agent-validator/pull/200) Leave files matching an entry point's `exclude` patterns out of its review diff, for committed, uncommitted, and untracked changes alike, so excluded files such as generated results no longer reach reviewers.
+
 ## 1.16.0
 
 ### Minor Changes

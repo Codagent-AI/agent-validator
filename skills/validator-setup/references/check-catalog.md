@@ -303,7 +303,7 @@ entry_points:
     reviews:                       # Inline review definitions or names that reference another inline/custom review.
       - code-quality:
           builtin: code-quality
-    exclude:                       # Glob patterns to exclude from change detection (optional).
+    exclude:                       # Repo-relative globs or paths kept out of change detection and review diffs (optional).
       - "**/*.test.ts"
       - "**/__mocks__/**"
 ```
@@ -408,4 +408,4 @@ When parts share the same command for a category (e.g., both run `npm test`), de
 | `path` | string | Yes | Directory path to monitor. Relative to project root. Supports single-level wildcards (e.g., `packages/*`). |
 | `checks` | array | No | Inline check definitions or names referencing checks defined inline elsewhere in `config.yml`. |
 | `reviews` | array | No | Inline review definitions, names referencing reviews defined inline elsewhere in `config.yml`, or custom prompt review names backed by `.validator/reviews/<name>.md`. |
-| `exclude` | string[] | No | Glob patterns for files to exclude from change detection within this path. |
+| `exclude` | string[] | No | Repository-relative glob patterns or paths. Matching files do not trigger this entry point and are left out of its review diff. |

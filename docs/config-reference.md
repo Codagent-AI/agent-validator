@@ -152,7 +152,7 @@ entry_points:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `path` | string | Repository path that activates this entry point |
-| `exclude` | string array | Glob patterns excluded from this entry point |
+| `exclude` | string array | Repository-relative globs or paths excluded from this entry point's triggers and review diff |
 | `checks` | array | Check names or inline single-key check definitions |
 | `reviews` | array | Review names or inline single-key review definitions |
 

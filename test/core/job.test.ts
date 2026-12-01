@@ -332,6 +332,30 @@ describe("JobGenerator", () => {
 			expect(jobs[0].workingDirectory).toBe("src");
 			expect(jobs[0].id).toBe("review:src:code-quality");
 		});
+
+		it("should carry the entry point's exclude patterns so the review diff can apply them", () => {
+			const config = makeConfig(
+				{},
+				{ "code-quality": makeReviewConfig({ name: "code-quality" }) },
+			);
+
+			const generator = new JobGenerator(config);
+			const entryPoints: ExpandedEntryPoint[] = [
+				{
+					path: "evals/agent-runner",
+					config: {
+						path: "evals/*",
+						exclude: ["**/results/**"],
+						reviews: ["code-quality"],
+					},
+				},
+			];
+
+			const jobs = generator.generateJobs(entryPoints);
+
+			expect(jobs).toHaveLength(1);
+			expect(jobs[0].exclude).toEqual(["**/results/**"]);
+		});
 	});
 
 	describe("enabled filtering", () => {
