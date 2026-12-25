@@ -16,11 +16,9 @@ import { trackedDiff } from './tracked-diff.js';
 
 // ── Diff Utilities ──────────────────────────────────────────────────
 
-export function parseLines(stdout: string): string[] {
-  return stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+/** Split `-z` output; unlike newline output, git does not quote these paths. */
+function parseNullPaths(stdout: string): string[] {
+  return stdout.split('\0').filter((entry) => entry.length > 0);
 }
 
 export function pathArg(entryPointPath: string): string {
@@ -59,10 +57,10 @@ interface DiffScope {
 /** Untracked files under the scope's path that are not excluded. */
 async function listUntracked(scope: DiffScope): Promise<string[]> {
   const { stdout } = await execAsync(
-    `git ls-files --others --exclude-standard${pathArg(scope.path)}`,
+    `git ls-files --others --exclude-standard -z${pathArg(scope.path)}`,
     { maxBuffer: MAX_BUFFER_BYTES },
   );
-  const files = parseLines(stdout);
+  const files = parseNullPaths(stdout);
   const { isExcluded } = scope;
   return isExcluded ? files.filter((file) => !isExcluded(file)) : files;
 }
@@ -310,17 +308,17 @@ async function getFixBaseDiff(
   try {
     // Current untracked files
     const { stdout: untrackedStdout } = await execAsync(
-      `git ls-files --others --exclude-standard${pArg}`,
+      `git ls-files --others --exclude-standard -z${pArg}`,
       { maxBuffer: MAX_BUFFER_BYTES },
     );
-    const currentUntracked = new Set(parseLines(untrackedStdout));
+    const currentUntracked = new Set(parseNullPaths(untrackedStdout));
 
     // Files in fixBase's main tree (tracked files)
     const { stdout: snapshotFilesStdout } = await execAsync(
-      `git ls-tree -r --name-only ${fixBase}${pArg}`,
+      `git ls-tree -r -z --name-only ${fixBase}${pArg}`,
       { maxBuffer: MAX_BUFFER_BYTES },
     );
-    const snapshotTrackedFiles = new Set(parseLines(snapshotFilesStdout));
+    const snapshotTrackedFiles = new Set(parseNullPaths(snapshotFilesStdout));
 
     // Files in fixBase's untracked tree (stash ^3 parent)
     const snapshotUntrackedFiles = await getStashUntrackedFiles(

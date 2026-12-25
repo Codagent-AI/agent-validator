@@ -166,8 +166,14 @@ function parseMergeTreeOid(stdout: string): string | null {
 }
 
 async function diffNames(baseTree: string): Promise<string[]> {
-  const stdout = await gitStdout(['diff', '--name-only', baseTree, 'HEAD']);
-  return stdout.split('\n').filter(Boolean);
+  const stdout = await gitStdout([
+    'diff',
+    '--name-only',
+    '-z',
+    baseTree,
+    'HEAD',
+  ]);
+  return stdout.split('\0').filter(Boolean);
 }
 
 function isUnbornHeadError(error: unknown): boolean {

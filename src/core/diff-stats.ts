@@ -13,9 +13,12 @@ export function setExecFileAsync(fn: typeof execFileAsyncOriginal) {
  * Run a git command safely using execFile (no shell interpolation).
  */
 async function gitExec(args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
-    maxBuffer: MAX_BUFFER_BYTES,
-  });
+  // Without core.quotePath=false, git quotes and escapes non-ASCII paths
+  const { stdout } = await execFileAsync(
+    'git',
+    ['-c', 'core.quotePath=false', ...args],
+    { maxBuffer: MAX_BUFFER_BYTES },
+  );
   return stdout;
 }
 
