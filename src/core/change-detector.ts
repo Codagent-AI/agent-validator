@@ -77,41 +77,45 @@ export class ChangeDetector {
     // git diff --name-only base...head
     try {
       const { stdout } = await execAsync(
-        `git diff --name-only ${baseRef}...${headRef}`,
+        `git diff --name-only -z ${baseRef}...${headRef}`,
       );
-      return this.parseOutput(stdout);
+      return this.parseNullOutput(stdout);
     } catch (error) {
       console.warn(
         'Failed to detect changes via git diff in CI, falling back to HEAD^...HEAD',
         error,
       );
       // Fallback for push events where base ref might not be available
-      const { stdout } = await execAsync('git diff --name-only HEAD^...HEAD');
-      return this.parseOutput(stdout);
+      const { stdout } = await execAsync(
+        'git diff --name-only -z HEAD^...HEAD',
+      );
+      return this.parseNullOutput(stdout);
     }
   }
 
   /** Collect uncommitted (staged + unstaged) and untracked file paths. */
   private async getWorkingTreeFiles(): Promise<string[]> {
-    const { stdout: staged } = await execAsync('git diff --name-only --cached');
-    const { stdout: unstaged } = await execAsync('git diff --name-only');
+    const { stdout: staged } = await execAsync(
+      'git diff --name-only -z --cached',
+    );
+    const { stdout: unstaged } = await execAsync('git diff --name-only -z');
     const { stdout: untracked } = await execAsync(
-      'git ls-files --others --exclude-standard',
+      'git ls-files --others --exclude-standard -z',
     );
     return [
-      ...this.parseOutput(staged),
-      ...this.parseOutput(unstaged),
-      ...this.parseOutput(untracked),
+      ...this.parseNullOutput(staged),
+      ...this.parseNullOutput(unstaged),
+      ...this.parseNullOutput(untracked),
     ];
   }
 
   /** Combine committed diff (against a base ref) with working tree changes. */
   private async getDiffWithWorkingTree(baseRef: string): Promise<string[]> {
     const { stdout: committed } = await execAsync(
-      `git diff --name-only ${baseRef}...HEAD`,
+      `git diff --name-only -z ${baseRef}...HEAD`,
     );
     const files = new Set([
-      ...this.parseOutput(committed),
+      ...this.parseNullOutput(committed),
       ...(await this.getWorkingTreeFiles()),
     ]);
     return Array.from(files);
@@ -172,15 +176,15 @@ export class ChangeDetector {
   private async getCommitChangedFiles(commit: string): Promise<string[]> {
     try {
       const { stdout } = await execAsync(
-        `git diff --name-only ${commit}^..${commit}`,
+        `git diff --name-only -z ${commit}^..${commit}`,
       );
-      return this.parseOutput(stdout);
+      return this.parseNullOutput(stdout);
     } catch (_error) {
       try {
         const { stdout } = await execAsync(
-          `git diff --name-only --root ${commit}`,
+          `git diff --name-only -z --root ${commit}`,
         );
-        return this.parseOutput(stdout);
+        return this.parseNullOutput(stdout);
       } catch {
         throw new Error(`Failed to get changes for commit ${commit}`);
       }
@@ -194,9 +198,10 @@ export class ChangeDetector {
     const { stdout: tracked } = await execFileAsync('git', [
       'diff',
       '--name-only',
+      '-z',
       fixBase,
     ]);
-    const files = new Set(this.parseOutput(tracked));
+    const files = new Set(this.parseNullOutput(tracked));
     const snapshotUntracked = await this.getStashUntrackedFileHashes(fixBase);
     const currentUntracked = new Set(
       await this.getCurrentUntrackedChangedFiles(),
